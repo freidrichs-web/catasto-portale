@@ -4,6 +4,12 @@
   "SARDEGNA": {
    "letta": "2026-12-30",
    "nota": "letta a mano da un computer con fabbricati.bat"
+  },
+  "VALLE-AOSTA": {
+   "in_corso": "2026-12-30",
+   "pezzi": 4826,
+   "pezzi_letti": 534
   }
- }
+ },
+ "controllato": "2026-12"
 }
