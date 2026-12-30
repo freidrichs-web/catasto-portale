@@ -4,12 +4,14 @@ L'Agenzia delle Entrate li mostra solo come immagini, nel suo servizio di mappe 
 python3 fabbricati.py leggi SARDEGNA [minuti]   legge la regione un pezzo alla volta; si può fermare e rilanciare, riparte da dove era
 python3 fabbricati.py stato SARDEGNA            a che punto è
 python3 fabbricati.py consegna SARDEGNA         a lettura finita, il risultato compresso in pezzi da circa 20 MB
+python3 fabbricati.py prossima                 quale regione tocca adesso (la usa il lavoro su GitHub), vuoto se sono tutte fresche
+python3 fabbricati.py turno PUGLIA [minuti]     come leggi, e segna in dati/fabbricati/stato.json quando la regione è finita
 Su Windows basta un doppio clic su fabbricati.bat, che scarica quello che serve e fa tutto.
 
 Ogni riga di lavoro/fabbricati_<REGIONE>.jsonl è un pezzo di mappa (tessera zoom 15): {"t": "17232-12264", "f": [[contorno, buco, ...], ...]}, ogni anello è lon,lat,lon,lat... in milionesimi di grado, a partire
 dall'angolo nord-ovest della tessera. Due case attaccate sono due sagome: nel catasto le divide una riga nera. Le posizioni sono quelle del catasto, spostato anche di decine di metri dal vero: chi le usa le riallinea.
 """
-import gzip, http.client, json, lzma, math, os, sys, time, urllib.parse, urllib.request
+import datetime, gzip, http.client, json, lzma, math, os, sys, time, urllib.parse, urllib.request
 from multiprocessing import Pool
 import cv2, numpy as np
 
@@ -17,6 +19,10 @@ WMS = "https://wms.cartografia.agenziaentrate.gov.it/inspire/wms/ows01.php?servi
 Z = 15; N = 2 ** Z; PX = 2048; BORDO = 45  # metri in più intorno a ogni pezzo, così un edificio a cavallo di due non viene tagliato
 INSIEME = 3  # richieste insieme: con di più il servizio chiude le connessioni
 INGRANDISCE = 4
+# in che ordine si leggono. Trento e Bolzano non ci sono: lì il catasto è delle province e questo servizio non le copre
+REGIONI = "VALLE-AOSTA LOMBARDIA LAZIO PIEMONTE CAMPANIA VENETO EMILIA-ROMAGNA TOSCANA SICILIA PUGLIA LIGURIA CALABRIA ABRUZZO MARCHE FRIULI-VENEZIA-GIULIA UMBRIA BASILICATA MOLISE SARDEGNA".split()
+OGNI = 182  # giorni: il catasto si rilegge ogni sei mesi
+STATO = "dati/fabbricati/stato.json"
 
 lon = lambda x: x / N * 360 - 180
 lat = lambda y: math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * y / N))))
@@ -124,7 +130,10 @@ def sveglio():
 def leggi(regione, minuti):
     os.makedirs("lavoro", exist_ok=True); f = f"lavoro/fabbricati_{regione}.jsonl"; tutti = pezzi(regione); gia = fatti(f); l = [t for t in tutti if t not in gia]; t0 = time.time(); n = e = male = 0
     print(len(tutti), "pezzi di mappa,", len(l), "ancora da leggere", flush=True); sveglio()
-    if os.path.exists(f) and open(f, "rb").read()[-1:] not in (b"\n", b""): open(f, "a", newline="\n").write("\n")
+    if os.path.exists(f) and os.path.getsize(f):
+        with open(f, "rb+") as v:
+            v.seek(-1, 2)
+            if v.read(1) != b"\n": v.write(b"\n")
     with Pool(INSIEME) as p, open(f, "a", newline="\n") as out:
         for t, s in p.imap_unordered(pezzo, l):
             if s is None: male += 1
@@ -138,9 +147,7 @@ def leggi(regione, minuti):
 def consegna(regione):
     os.makedirs("risultato", exist_ok=True); k = 0; w = None
     for f in os.listdir("risultato"): os.remove("risultato/" + f)
-    for r in open(f"lavoro/fabbricati_{regione}.jsonl", encoding="utf8"):
-        try: json.loads(r)
-        except Exception: continue
+    for r in righe(regione):
         if w is None or grandi > 100e6: k += 1; grandi = 0; w and w.close(); w = lzma.open(f"risultato/fabbricati_{regione}_{k}.jsonl.xz", "wt", encoding="utf8", newline="\n")
         w.write(r); grandi += len(r)
     w and w.close(); print("scritti", k, "file nella cartella risultato")
@@ -150,9 +157,42 @@ def stato(regione):
     if os.environ.get("GITHUB_OUTPUT"): open(os.environ["GITHUB_OUTPUT"], "a").write(f"mancano={m}\n")
     return m
 
+def leggi_stato(): return json.load(open(STATO)) if os.path.exists(STATO) else {}
+
+def scrivi_stato(d):
+    os.makedirs(os.path.dirname(STATO), exist_ok=True)
+    with open(STATO, "w") as v: json.dump(d, v, indent=1, ensure_ascii=False); v.write("\n")
+
+def prossima():
+    """prima quella lasciata a metà, poi quelle mai lette, poi quella letta da più tempo se sono passati sei mesi"""
+    d = leggi_stato(); r = d.get("regioni", {}); oggi = datetime.date.today()
+    if d.get("dal", "") > oggi.isoformat(): return ""
+    for n in REGIONI:
+        if r.get(n, {}).get("in_corso"): return n
+    for n in REGIONI:
+        if not r.get(n, {}).get("letta"): return n
+    n = min(REGIONI, key=lambda n: r[n]["letta"])
+    return n if (oggi - datetime.date.fromisoformat(r[n]["letta"])).days >= OGNI else ""
+
+def turno(regione, minuti):
+    t0 = time.time(); manca = leggi(regione, minuti); tutti = len(pezzi(regione)); d = leggi_stato(); q = d.setdefault("regioni", {}).setdefault(regione, {}); oggi = datetime.date.today().isoformat()
+    # finita quando non manca niente, o quando li ha provati tutti e resta fuori qualche pezzo che il servizio non dà
+    finita = manca == 0 or (time.time() - t0 < minuti * 60 and manca <= tutti * .002)
+    if finita: case = sum(len(json.loads(r)["f"]) for r in righe(regione)); q.pop("in_corso", None); q.pop("pezzi_letti", None); q.update(letta=oggi, pezzi=tutti, non_arrivati=manca, case=case)
+    else: q.setdefault("in_corso", oggi); q.update(pezzi=tutti, pezzi_letti=tutti - manca)
+    scrivi_stato(d)
+    if os.environ.get("GITHUB_OUTPUT"): open(os.environ["GITHUB_OUTPUT"], "a").write(f"finita={'si' if finita else 'no'}\n")
+
+def righe(regione):
+    for r in open(f"lavoro/fabbricati_{regione}.jsonl", encoding="utf8"):
+        try: json.loads(r)
+        except Exception: continue
+        yield r
+
 if __name__ == "__main__":
     if sys.argv[1] == "leggi":
-        m = leggi(sys.argv[2], float(sys.argv[3]) if len(sys.argv) > 3 else 1e9)
-        if m and not os.environ.get("GITHUB_ACTIONS"): sys.exit(2)  # chi lo ha lanciato riprova
+        if leggi(sys.argv[2], float(sys.argv[3]) if len(sys.argv) > 3 else 1e9): sys.exit(2)  # chi lo ha lanciato riprova
+    elif sys.argv[1] == "turno": turno(sys.argv[2], float(sys.argv[3]))
+    elif sys.argv[1] == "prossima": print(prossima())
     elif sys.argv[1] == "consegna": consegna(sys.argv[2])
     else: stato(sys.argv[2])

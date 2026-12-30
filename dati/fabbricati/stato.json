@@ -1,0 +1,9 @@
+{
+ "dal": "2026-12-31",
+ "regioni": {
+  "SARDEGNA": {
+   "letta": "2026-12-30",
+   "nota": "letta a mano da un computer con fabbricati.bat"
+  }
+ }
+}

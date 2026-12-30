@@ -1,22 +1,21 @@
 name: Leggi i fabbricati
 
 # Le case del catasto: l'Agenzia delle Entrate le dà solo come immagini (servizio WMS, CC-BY 4.0), qui se ne ricavano le sagome (fabbricati.py).
-# Una regione alla volta e un turno dopo l'altro, mai insieme: il servizio accetta poche richieste contemporanee. Ogni turno riparte da dove era arrivato quello prima; se alla fine manca ancora qualcosa si rilancia.
+# Parte quattro volte al giorno e legge un pezzo d'Italia: una regione alla volta e un turno alla volta, mai due insieme, perché il servizio accetta poche richieste contemporanee.
+# Riparte sempre da dove era arrivato. Finite tutte le regioni non fa niente finché non sono passati sei mesi, poi le rilegge una a una (dati/fabbricati/stato.json).
 on:
+  schedule:
+    - cron: "17 1,7,13,19 * * *"
   workflow_dispatch:
     inputs:
       regione:
-        description: "Regione da leggere"
-        required: true
-        default: "SARDEGNA"
+        description: "Regione da leggere (vuoto = quella a cui tocca)"
+        required: false
+        default: ""
       minuti:
-        description: "Quanti minuti dura ogni turno"
+        description: "Quanti minuti dura il turno"
         required: false
         default: "320"
-      ricomincia:
-        description: "Rileggi tutto da capo"
-        type: boolean
-        default: false
 
 permissions:
   contents: write
@@ -28,38 +27,66 @@ concurrency:
 jobs:
   leggi:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
-    strategy:
-      fail-fast: true
-      max-parallel: 1
-      matrix:
-        turno: [1, 2, 3, 4, 5, 6]
+    timeout-minutes: 355
     env:
       GH_TOKEN: ${{ github.token }}
-      REGIONE: ${{ github.event.inputs.regione }}
-      MINUTI: ${{ github.event.inputs.minuti }}
-      RICOMINCIA: ${{ github.event.inputs.ricomincia }}
-      TURNO: ${{ matrix.turno }}
+      CHIESTA: ${{ github.event.inputs.regione }}
+      MINUTI: ${{ github.event.inputs.minuti || '320' }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: main
       - run: python3 -m pip install --break-system-packages numpy opencv-python-headless
+      - name: A quale regione tocca
+        id: r
+        run: |
+          R="${CHIESTA:-$(python3 fabbricati.py prossima)}"
+          echo "Tocca a: ${R:-nessuna}"
+          echo "regione=$R" >> "$GITHUB_OUTPUT"
       - name: Riprendi da dove era
+        if: steps.r.outputs.regione != ''
+        env:
+          REGIONE: ${{ steps.r.outputs.regione }}
         run: |
           mkdir -p lavoro
-          if [ "$RICOMINCIA" = "true" ] && [ "$TURNO" = "1" ]; then exit 0; fi
           gh release view "fabbricati-$REGIONE" --json assets -q '.assets[].name' > /tmp/file 2>/dev/null || exit 0
-          grep -qx "fabbricati_$REGIONE.jsonl.gz" /tmp/file || exit 0
-          gh release download "fabbricati-$REGIONE" -p "fabbricati_$REGIONE.jsonl.gz" -D lavoro
-          gunzip "lavoro/fabbricati_$REGIONE.jsonl.gz"
-      - id: stato
-        run: python3 fabbricati.py stato "$REGIONE"
+          grep -qx "in-corso_$REGIONE.jsonl.gz" /tmp/file || exit 0
+          gh release download "fabbricati-$REGIONE" -p "in-corso_$REGIONE.jsonl.gz" -D lavoro
+          gunzip -c "lavoro/in-corso_$REGIONE.jsonl.gz" > "lavoro/fabbricati_$REGIONE.jsonl"
       - name: Leggi
-        if: steps.stato.outputs.mancano != '0'
-        run: python3 fabbricati.py leggi "$REGIONE" "$MINUTI"
+        id: l
+        if: steps.r.outputs.regione != ''
+        env:
+          REGIONE: ${{ steps.r.outputs.regione }}
+        run: python3 fabbricati.py turno "$REGIONE" "$MINUTI"
       - name: Salva nella release
-        if: steps.stato.outputs.mancano != '0'
+        if: steps.r.outputs.regione != ''
+        env:
+          REGIONE: ${{ steps.r.outputs.regione }}
+          FINITA: ${{ steps.l.outputs.finita }}
         run: |
-          gzip -9 "lavoro/fabbricati_$REGIONE.jsonl"
           TAG="fabbricati-$REGIONE"
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --latest=false --title "Fabbricati $REGIONE" --notes "Sagome dei fabbricati lette dalla cartografia catastale (Agenzia delle Entrate, servizio WMS, CC-BY 4.0; elaborazione: contorni ricavati dalle immagini). Posizioni come nel catasto, non allineate alla mappa. Formato: vedi fabbricati.py."
-          gh release upload "$TAG" "lavoro/fabbricati_$REGIONE.jsonl.gz" --clobber
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --latest=false --title "Fabbricati $REGIONE" --notes "Sagome dei fabbricati lette dalla cartografia catastale (Agenzia delle Entrate, servizio WMS, CC-BY 4.0; elaborazione: contorni ricavati dalle immagini). Posizioni come nel catasto, non allineate alla mappa. Formato: vedi fabbricati.py. Il file in-corso c'è solo mentre la regione si sta leggendo."
+          gzip -6 "lavoro/fabbricati_$REGIONE.jsonl"
+          if [ "$FINITA" = "si" ]; then
+            gh release upload "$TAG" "lavoro/fabbricati_$REGIONE.jsonl.gz" --clobber
+            gh release delete-asset "$TAG" "in-corso_$REGIONE.jsonl.gz" -y || true
+          else
+            mv "lavoro/fabbricati_$REGIONE.jsonl.gz" "lavoro/in-corso_$REGIONE.jsonl.gz"
+            gh release upload "$TAG" "lavoro/in-corso_$REGIONE.jsonl.gz" --clobber
+          fi
+      - name: Segna a che punto è
+        run: |
+          # una volta al mese segna comunque che ha controllato: GitHub spegne i lavori a orario dei repository fermi da 60 giorni
+          python3 -c "
+          import datetime, fabbricati as F
+          d = F.leggi_stato(); d['controllato'] = datetime.date.today().strftime('%Y-%m'); F.scrivi_stato(d)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add dati/fabbricati
+          git commit -m "Fabbricati: a che punto è la lettura" || exit 0
+          for i in 1 2 3 4 5; do
+            git pull --rebase origin main && git push origin HEAD:main && exit 0
+            sleep $((RANDOM % 20 + 10))
+          done
+          exit 1
