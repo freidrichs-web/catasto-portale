@@ -3,11 +3,13 @@ L'Agenzia delle Entrate li mostra solo come immagini, nel suo servizio di mappe 
 
 python3 fabbricati.py leggi SARDEGNA [minuti]   legge la regione un pezzo alla volta; si può fermare e rilanciare, riparte da dove era
 python3 fabbricati.py stato SARDEGNA            a che punto è
+python3 fabbricati.py consegna SARDEGNA         a lettura finita, il risultato compresso in pezzi da circa 20 MB
+Su Windows basta un doppio clic su fabbricati.bat, che scarica quello che serve e fa tutto.
 
 Ogni riga di lavoro/fabbricati_<REGIONE>.jsonl è un pezzo di mappa (tessera zoom 15): {"t": "17232-12264", "f": [[contorno, buco, ...], ...]}, ogni anello è lon,lat,lon,lat... in milionesimi di grado, a partire
 dall'angolo nord-ovest della tessera. Due case attaccate sono due sagome: nel catasto le divide una riga nera. Le posizioni sono quelle del catasto, spostato anche di decine di metri dal vero: chi le usa le riallinea.
 """
-import gzip, http.client, json, math, os, sys, time, urllib.parse, urllib.request
+import gzip, http.client, json, lzma, math, os, sys, time, urllib.parse, urllib.request
 from multiprocessing import Pool
 import cv2, numpy as np
 
@@ -80,7 +82,7 @@ def sagome(im, l):
     return esito
 
 def pezzo(t):
-    if TEMPI["n"] and TEMPI["n"] % 50 == 0: print("  una richiesta dura", round(TEMPI["s"] / TEMPI["n"], 2), "s; errori", TEMPI["errori"], flush=True)
+    if os.environ.get("GITHUB_ACTIONS") and TEMPI["n"] and TEMPI["n"] % 50 == 0: print("  una richiesta dura", round(TEMPI["s"] / TEMPI["n"], 2), "s; errori", TEMPI["errori"], flush=True)
     x, y = t; im = immagine(x, y)
     if im is None: return t, None
     l = lato(y); f = []; gx = 360 / N * 1e6; gy = (lat(y) - lat(y + 1)) * 1e6
@@ -113,22 +115,44 @@ def fatti(f):
             except Exception: pass  # l'ultima riga può essere rimasta a metà
     return o
 
+def sveglio():
+    """su Windows: il computer non va in sospensione finché si legge (lo schermo si può spegnere)"""
+    if os.name == "nt":
+        import ctypes
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
+
 def leggi(regione, minuti):
     os.makedirs("lavoro", exist_ok=True); f = f"lavoro/fabbricati_{regione}.jsonl"; tutti = pezzi(regione); gia = fatti(f); l = [t for t in tutti if t not in gia]; t0 = time.time(); n = e = male = 0
-    print(len(tutti), "pezzi,", len(l), "da leggere", flush=True)
-    if os.path.exists(f) and open(f, "rb").read()[-1:] not in (b"\n", b""): open(f, "a").write("\n")
-    with Pool(INSIEME) as p, open(f, "a") as out:
+    print(len(tutti), "pezzi di mappa,", len(l), "ancora da leggere", flush=True); sveglio()
+    if os.path.exists(f) and open(f, "rb").read()[-1:] not in (b"\n", b""): open(f, "a", newline="\n").write("\n")
+    with Pool(INSIEME) as p, open(f, "a", newline="\n") as out:
         for t, s in p.imap_unordered(pezzo, l):
             if s is None: male += 1
             else: out.write(json.dumps({"t": f"{t[0]}-{t[1]}", "f": s}, separators=(",", ":")) + "\n"); n += 1; e += len(s)
-            if (n + male) % 200 == 0: out.flush(); print(n, "letti", e, "edifici", male, "non arrivati", round(time.time() - t0), "s", flush=True)
-            if time.time() - t0 > minuti * 60 or male > 300 + n: p.terminate(); break
-    print("letti", n, "edifici", e, "non arrivati", male); stato(regione)
+            if (n + male) % 50 == 0:
+                out.flush(); d = len(gia) + n; ore = (time.time() - t0) / max(1, n) * (len(tutti) - d) / 3600
+                print(f"{d / len(tutti) * 100:5.1f}%   {d} pezzi su {len(tutti)}   case trovate ora: {e}   mancano circa {int(ore)} ore e {int(ore % 1 * 60)} minuti" + (f"   non arrivati: {male}" if male else ""), flush=True)
+            if time.time() - t0 > minuti * 60 or male > 100 + n: p.terminate(); break
+    print("letti", n, "case", e, "non arrivati", male); return stato(regione)
+
+def consegna(regione):
+    os.makedirs("risultato", exist_ok=True); k = 0; w = None
+    for f in os.listdir("risultato"): os.remove("risultato/" + f)
+    for r in open(f"lavoro/fabbricati_{regione}.jsonl", encoding="utf8"):
+        try: json.loads(r)
+        except Exception: continue
+        if w is None or grandi > 100e6: k += 1; grandi = 0; w and w.close(); w = lzma.open(f"risultato/fabbricati_{regione}_{k}.jsonl.xz", "wt", encoding="utf8", newline="\n")
+        w.write(r); grandi += len(r)
+    w and w.close(); print("scritti", k, "file nella cartella risultato")
 
 def stato(regione):
     tutti = pezzi(regione); f = f"lavoro/fabbricati_{regione}.jsonl"; g = fatti(f); m = len([t for t in tutti if t not in g]); print("mancano", m, "di", len(tutti))
     if os.environ.get("GITHUB_OUTPUT"): open(os.environ["GITHUB_OUTPUT"], "a").write(f"mancano={m}\n")
+    return m
 
 if __name__ == "__main__":
-    if sys.argv[1] == "leggi": leggi(sys.argv[2], float(sys.argv[3]) if len(sys.argv) > 3 else 1e9)
+    if sys.argv[1] == "leggi":
+        m = leggi(sys.argv[2], float(sys.argv[3]) if len(sys.argv) > 3 else 1e9)
+        if m and not os.environ.get("GITHUB_ACTIONS"): sys.exit(2)  # chi lo ha lanciato riprova
+    elif sys.argv[1] == "consegna": consegna(sys.argv[2])
     else: stato(sys.argv[2])
