@@ -22,6 +22,7 @@ Le particelle sono decine di milioni: non stanno nei file del repository, ma neg
 | `particelle_<REGIONE>.pmtiles` | Release | Particelle in tessere vettoriali (layer `particelle`, zoom 14-16), proprietà `rif`, `comune`, `particella`, `tipo` |
 | `fogli_<REGIONE>.pmtiles` | Release | Fogli di mappa in tessere vettoriali (layer `fogli`, zoom 10-16), proprietà `rif`, `comune`, `foglio` |
 | `indice_particelle_<REGIONE>.csv.gz` | Release | Una riga per particella: `rif, comune, foglio, allegato, sviluppo, particella, tipo, copertura, lat, lon, superficie_mq` (centro interno alla particella, superficie) |
+| `fabbricati_<REGIONE>.jsonl.gz` | Release `fabbricati-<REGIONE>` | Sagome dei fabbricati (le case), una per unità: nello scarico massivo non ci sono, si ricavano dalle immagini del servizio WMS dell'Agenzia delle Entrate (CC-BY 4.0) con `fabbricati.py` e il lavoro «Leggi i fabbricati». Per ora solo la Sardegna. Posizioni come nel catasto, da riallineare |
 | `dati/fogli/fogli_<REGIONE>.geojson.gz` | Repository | Fogli di mappa in GeoJSON (WGS84) |
 | `dati/stato/<REGIONE>.json` | Repository | Data di rilascio e dimensione dei file elaborati, numero di comuni e particelle, versione dell'elaborazione |
 

@@ -1,0 +1,116 @@
+"""I fabbricati del catasto: le case, che nello scarico massivo non ci sono (lì ci sono solo fogli e particelle).
+L'Agenzia delle Entrate li mostra solo come immagini, nel suo servizio di mappe (WMS, livello "fabbricati", CC-BY 4.0): qui si leggono una volta e se ne ricavano le sagome.
+
+python3 fabbricati.py leggi SARDEGNA [minuti]   legge la regione un pezzo alla volta; si può fermare e rilanciare, riparte da dove era
+python3 fabbricati.py stato SARDEGNA            a che punto è
+
+Ogni riga di lavoro/fabbricati_<REGIONE>.jsonl è un pezzo di mappa (tessera zoom 15): {"t": "17232-12264", "f": [[contorno, buco, ...], ...]}, ogni anello è lon,lat,lon,lat... in milionesimi di grado, a partire
+dall'angolo nord-ovest della tessera. Due case attaccate sono due sagome: nel catasto le divide una riga nera. Le posizioni sono quelle del catasto, spostato anche di decine di metri dal vero: chi le usa le riallinea.
+"""
+import gzip, json, math, os, sys, time, urllib.request
+from multiprocessing import Pool
+import cv2, numpy as np
+
+WMS = "https://wms.cartografia.agenziaentrate.gov.it/inspire/wms/ows01.php?service=WMS&version=1.3.0&request=GetMap&layers=fabbricati&styles=default&crs=EPSG:6706&format=image/png&transparent=true"
+Z = 15; N = 2 ** Z; PX = 2048; BORDO = 45  # metri in più intorno a ogni pezzo, così un edificio a cavallo di due non viene tagliato
+INSIEME = 3  # richieste insieme: con di più il servizio chiude le connessioni
+INGRANDISCE = 4
+
+lon = lambda x: x / N * 360 - 180
+lat = lambda y: math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * y / N))))
+lato = lambda y: 40075016.7 * math.cos(math.radians(lat(y + .5))) / N
+X = lambda l: (l + 180) / 360 * N
+Y = lambda l: (1 - math.asinh(math.tan(math.radians(l))) / math.pi) / 2 * N
+
+def immagine(x, y):
+    z = BORDO / lato(y); url = f"{WMS}&bbox={lat(y + 1 + z):.8f},{lon(x - z):.8f},{lat(y - z):.8f},{lon(x + 1 + z):.8f}&width={PX}&height={PX}"
+    for t in range(8):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "catasto-portale (github.com/freidrichs-web/catasto-portale)"}), timeout=60) as r: b = r.read()
+            if b[:4] == b"\x89PNG":
+                im = cv2.imdecode(np.frombuffer(b, np.uint8), cv2.IMREAD_UNCHANGED)
+                if im is not None and im.ndim == 3 and im.shape[2] == 4: return im
+        except Exception: pass
+        time.sleep(min(60, 2 + 4 * t))
+    return None
+
+def sagome(im, l):
+    """le sagome in metri dal centro dell'immagine (x verso est, y verso nord); l: quanti metri è larga"""
+    b, g, r, a = [im[:, :, i].astype(np.float32) for i in range(4)]; k = PX / l; U = INGRANDISCE
+    pieno = ((a > 120) & (r > 180) & (g > 80) & (g < 190) & (b < 90)).astype(np.uint8)
+    if not pieno.any(): return []
+    # quanto è arancione ogni punto: le sfumature del bordo dicono dove passa il muro meglio di un punto intero
+    quanto = np.clip((r * a / 255 - 60) / 160, 0, 1) * (b < 150); n, L, st, _ = cv2.connectedComponentsWithStats(pieno, connectivity=4); esito = []
+    for i in range(1, n):
+        x, y, w, h, area = st[i]
+        if area / k / k < 5: continue
+        x0, y0, x1, y1 = max(0, x - 3), max(0, y - 3), min(PX, x + w + 3), min(PX, y + h + 3); qui = L[y0:y1, x0:x1]; io = (qui == i).astype(np.uint8)
+        q = quanto[y0:y1, x0:x1] * cv2.dilate(io, np.ones((3, 3), np.uint8)) * ((qui == i) | (qui == 0))
+        q = np.pad((cv2.resize(q, None, fx=U, fy=U, interpolation=cv2.INTER_CUBIC) > .45).astype(np.uint8), 4)
+        # la riga nera è larga un punto e il muro sta nel mezzo: ci si allarga di mezzo punto
+        q = cv2.dilate(q, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)))
+        c, ger = cv2.findContours(q, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
+        if not c: continue
+        fuori = [j for j in range(len(c)) if ger[0][j][3] < 0]; m = max(fuori, key=lambda j: cv2.contourArea(c[j])); u = (k * U) ** 2
+        anelli = []
+        for j in [m] + [j for j in range(len(c)) if ger[0][j][3] == m and cv2.contourArea(c[j]) / u > 6]:
+            p = cv2.approxPolyDP(c[j], 3.4, True)[:, 0, :]
+            if len(p) < 3:
+                if j == m: break
+                continue
+            anelli.append([(((v[0] - 3.5) / U + x0) / k - l / 2, l / 2 - ((v[1] - 3.5) / U + y0) / k) for v in p])
+        if anelli and cv2.contourArea(c[m]) / u > 7: esito.append(anelli)
+    return esito
+
+def pezzo(t):
+    x, y = t; im = immagine(x, y)
+    if im is None: return t, None
+    l = lato(y); f = []; gx = 360 / N * 1e6; gy = (lat(y) - lat(y + 1)) * 1e6
+    for anelli in sagome(im, l + 2 * BORDO):
+        p = anelli[0]; cx = (min(v[0] for v in p) + max(v[0] for v in p)) / 2; cy = (min(v[1] for v in p) + max(v[1] for v in p)) / 2
+        # ogni edificio una volta sola: nel pezzo dove sta il suo centro
+        if not (-l / 2 <= cx < l / 2 and -l / 2 < cy <= l / 2): continue
+        f.append([[n for v in q for n in (round((v[0] / l + .5) * gx), round((v[1] / l - .5) * gy))] for q in anelli])
+    return t, f
+
+def pezzi(regione):
+    """le tessere che toccano un foglio di mappa della regione"""
+    d = json.load(gzip.open(f"dati/fogli/fogli_{regione}.geojson.gz")); s = set()
+    for e in d["features"]:
+        g = e["geometry"]; P = [g["coordinates"]] if g["type"] == "Polygon" else g["coordinates"]
+        for p in P:
+            # qualche foglio ha un punto sbagliato a centinaia di km (Siligo, fogli 2 e 3): conta solo quello che sta vicino al resto
+            mx = sorted(v[0] for v in p[0])[len(p[0]) // 2]; my = sorted(v[1] for v in p[0])[len(p[0]) // 2]; q = [v for v in p[0] if abs(v[0] - mx) < .2 and abs(v[1] - my) < .2]
+            if not q: continue
+            xs = [X(v[0]) for v in q]; ys = [Y(v[1]) for v in q]
+            for x in range(int(min(xs)), int(max(xs)) + 1):
+                for y in range(int(min(ys)), int(max(ys)) + 1): s.add((x, y))
+    return sorted(s)
+
+def fatti(f):
+    o = set()
+    if os.path.exists(f):
+        for r in open(f):
+            try: o.add(tuple(map(int, json.loads(r)["t"].split("-"))))
+            except Exception: pass  # l'ultima riga può essere rimasta a metà
+    return o
+
+def leggi(regione, minuti):
+    os.makedirs("lavoro", exist_ok=True); f = f"lavoro/fabbricati_{regione}.jsonl"; tutti = pezzi(regione); gia = fatti(f); l = [t for t in tutti if t not in gia]; t0 = time.time(); n = e = male = 0
+    print(len(tutti), "pezzi,", len(l), "da leggere", flush=True)
+    if os.path.exists(f) and open(f, "rb").read()[-1:] not in (b"\n", b""): open(f, "a").write("\n")
+    with Pool(INSIEME) as p, open(f, "a") as out:
+        for t, s in p.imap_unordered(pezzo, l):
+            if s is None: male += 1
+            else: out.write(json.dumps({"t": f"{t[0]}-{t[1]}", "f": s}, separators=(",", ":")) + "\n"); n += 1; e += len(s)
+            if (n + male) % 200 == 0: out.flush(); print(n, "letti", e, "edifici", male, "non arrivati", round(time.time() - t0), "s", flush=True)
+            if time.time() - t0 > minuti * 60 or male > 300 + n: p.terminate(); break
+    print("letti", n, "edifici", e, "non arrivati", male); stato(regione)
+
+def stato(regione):
+    tutti = pezzi(regione); f = f"lavoro/fabbricati_{regione}.jsonl"; g = fatti(f); m = len([t for t in tutti if t not in g]); print("mancano", m, "di", len(tutti))
+    if os.environ.get("GITHUB_OUTPUT"): open(os.environ["GITHUB_OUTPUT"], "a").write(f"mancano={m}\n")
+
+if __name__ == "__main__":
+    if sys.argv[1] == "leggi": leggi(sys.argv[2], float(sys.argv[3]) if len(sys.argv) > 3 else 1e9)
+    else: stato(sys.argv[2])
