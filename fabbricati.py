@@ -7,7 +7,7 @@ python3 fabbricati.py stato SARDEGNA            a che punto è
 Ogni riga di lavoro/fabbricati_<REGIONE>.jsonl è un pezzo di mappa (tessera zoom 15): {"t": "17232-12264", "f": [[contorno, buco, ...], ...]}, ogni anello è lon,lat,lon,lat... in milionesimi di grado, a partire
 dall'angolo nord-ovest della tessera. Due case attaccate sono due sagome: nel catasto le divide una riga nera. Le posizioni sono quelle del catasto, spostato anche di decine di metri dal vero: chi le usa le riallinea.
 """
-import gzip, json, math, os, sys, time, urllib.request
+import gzip, http.client, json, math, os, sys, time, urllib.parse, urllib.request
 from multiprocessing import Pool
 import cv2, numpy as np
 
@@ -22,16 +22,33 @@ lato = lambda y: 40075016.7 * math.cos(math.radians(lat(y + .5))) / N
 X = lambda l: (l + 180) / 360 * N
 Y = lambda l: (1 - math.asinh(math.tan(math.radians(l))) / math.pi) / 2 * N
 
+linea = None  # la connessione di questo processo: resta aperta da una richiesta all'altra
+TEMPI = {"n": 0, "s": 0.0, "errori": {}}
+
+def scarica(url):
+    global linea
+    u = urllib.parse.urlsplit(url)
+    if linea is None:
+        proxy = urllib.request.getproxies().get("https"); q = urllib.parse.urlsplit(proxy) if proxy else None
+        linea = http.client.HTTPSConnection(q.hostname, q.port, timeout=60) if q else http.client.HTTPSConnection(u.hostname, timeout=60)
+        if q: linea.set_tunnel(u.hostname, 443)
+    try:
+        linea.request("GET", f"{u.path}?{u.query}", headers={"User-Agent": "catasto-portale (github.com/freidrichs-web/catasto-portale)"}); r = linea.getresponse(); b = r.read()
+        if r.status != 200: raise OSError(f"risposta {r.status}")
+        return b
+    except Exception: linea.close(); linea = None; raise
+
 def immagine(x, y):
     z = BORDO / lato(y); url = f"{WMS}&bbox={lat(y + 1 + z):.8f},{lon(x - z):.8f},{lat(y - z):.8f},{lon(x + 1 + z):.8f}&width={PX}&height={PX}"
     for t in range(8):
+        a = time.time()
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "catasto-portale (github.com/freidrichs-web/catasto-portale)"}), timeout=60) as r: b = r.read()
-            if b[:4] == b"\x89PNG":
-                im = cv2.imdecode(np.frombuffer(b, np.uint8), cv2.IMREAD_UNCHANGED)
-                if im is not None and im.ndim == 3 and im.shape[2] == 4: return im
-        except Exception: pass
-        time.sleep(min(60, 2 + 4 * t))
+            b = scarica(url); TEMPI["n"] += 1; TEMPI["s"] += time.time() - a
+            if b[:4] != b"\x89PNG": raise OSError("non è un'immagine: " + b[:60].decode("latin1"))
+            im = cv2.imdecode(np.frombuffer(b, np.uint8), cv2.IMREAD_UNCHANGED)
+            if im is not None and im.ndim == 3 and im.shape[2] == 4: return im
+        except Exception as e: k = f"{type(e).__name__} {str(e)[:70]}"; TEMPI["errori"][k] = TEMPI["errori"].get(k, 0) + 1
+        time.sleep(min(60, 1 + 4 * t))
     return None
 
 def sagome(im, l):
@@ -63,6 +80,7 @@ def sagome(im, l):
     return esito
 
 def pezzo(t):
+    if TEMPI["n"] and TEMPI["n"] % 50 == 0: print("  una richiesta dura", round(TEMPI["s"] / TEMPI["n"], 2), "s; errori", TEMPI["errori"], flush=True)
     x, y = t; im = immagine(x, y)
     if im is None: return t, None
     l = lato(y); f = []; gx = 360 / N * 1e6; gy = (lat(y) - lat(y + 1)) * 1e6
