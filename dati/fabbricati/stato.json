@@ -16,6 +16,12 @@
    "pezzi": 33561,
    "non_arrivati": 0,
    "case": 3080235
+  },
+  "LAZIO": {
+   "letta": "2026-12-31",
+   "pezzi": 21810,
+   "non_arrivati": 0,
+   "case": 1534184
   }
  },
  "controllato": "2026-12"
