@@ -19,6 +19,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: fabbricati
@@ -90,3 +91,9 @@ jobs:
             sleep $((RANDOM % 20 + 10))
           done
           exit 1
+      - name: Passa subito alla prossima
+        # finita una regione non si aspetta il turno dopo; quando sono tutte fresche non riparte
+        if: steps.l.outputs.finita == 'si'
+        run: |
+          git checkout -q main 2>/dev/null || true
+          if [ -n "$(python3 fabbricati.py prossima)" ]; then gh workflow run fabbricati.yml -R "$GITHUB_REPOSITORY" --ref main; fi
