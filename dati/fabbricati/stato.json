@@ -28,6 +28,12 @@
    "pezzi": 35401,
    "non_arrivati": 0,
    "case": 2111832
+  },
+  "CAMPANIA": {
+   "letta": "2027-01-01",
+   "pezzi": 16740,
+   "non_arrivati": 0,
+   "case": 1548902
   }
  },
  "controllato": "2027-01"
