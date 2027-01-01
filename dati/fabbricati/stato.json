@@ -52,6 +52,12 @@
    "pezzi": 30417,
    "non_arrivati": 0,
    "case": 1556685
+  },
+  "SICILIA": {
+   "letta": "2027-01-01",
+   "pezzi": 28627,
+   "non_arrivati": 0,
+   "case": 2393246
   }
  },
  "controllato": "2027-01"
