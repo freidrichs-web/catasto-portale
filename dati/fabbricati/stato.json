@@ -22,7 +22,13 @@
    "pezzi": 21810,
    "non_arrivati": 0,
    "case": 1534184
+  },
+  "PIEMONTE": {
+   "letta": "2027-01-01",
+   "pezzi": 35401,
+   "non_arrivati": 0,
+   "case": 2111832
   }
  },
- "controllato": "2026-12"
+ "controllato": "2027-01"
 }
