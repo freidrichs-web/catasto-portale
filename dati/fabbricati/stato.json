@@ -34,6 +34,12 @@
    "pezzi": 16740,
    "non_arrivati": 0,
    "case": 1548902
+  },
+  "VENETO": {
+   "letta": "2027-01-01",
+   "pezzi": 26186,
+   "non_arrivati": 0,
+   "case": 2062237
   }
  },
  "controllato": "2027-01"
