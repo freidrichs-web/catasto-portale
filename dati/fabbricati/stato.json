@@ -58,6 +58,12 @@
    "pezzi": 28627,
    "non_arrivati": 0,
    "case": 2393246
+  },
+  "PUGLIA": {
+   "letta": "2027-01-01",
+   "pezzi": 23827,
+   "non_arrivati": 0,
+   "case": 1519874
   }
  },
  "controllato": "2027-01"
