@@ -64,6 +64,12 @@
    "pezzi": 23827,
    "non_arrivati": 0,
    "case": 1519874
+  },
+  "LIGURIA": {
+   "letta": "2027-01-01",
+   "pezzi": 7806,
+   "non_arrivati": 0,
+   "case": 556760
   }
  },
  "controllato": "2027-01"
