@@ -46,6 +46,12 @@
    "pezzi": 30759,
    "non_arrivati": 0,
    "case": 1731897
+  },
+  "TOSCANA": {
+   "letta": "2027-01-01",
+   "pezzi": 30417,
+   "non_arrivati": 0,
+   "case": 1556685
   }
  },
  "controllato": "2027-01"
