@@ -88,6 +88,12 @@
    "pezzi": 12376,
    "non_arrivati": 0,
    "case": 657898
+  },
+  "FRIULI-VENEZIA-GIULIA": {
+   "letta": "2027-01-02",
+   "pezzi": 11685,
+   "non_arrivati": 0,
+   "case": 647292
   }
  },
  "controllato": "2027-01"
