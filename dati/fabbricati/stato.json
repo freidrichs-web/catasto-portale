@@ -82,6 +82,12 @@
    "pezzi": 13782,
    "non_arrivati": 0,
    "case": 671537
+  },
+  "MARCHE": {
+   "letta": "2027-01-02",
+   "pezzi": 12376,
+   "non_arrivati": 0,
+   "case": 657898
   }
  },
  "controllato": "2027-01"
