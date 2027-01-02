@@ -100,6 +100,12 @@
    "pezzi": 11143,
    "non_arrivati": 0,
    "case": 466638
+  },
+  "BASILICATA": {
+   "letta": "2027-01-02",
+   "pezzi": 12190,
+   "non_arrivati": 0,
+   "case": 367903
   }
  },
  "controllato": "2027-01"
