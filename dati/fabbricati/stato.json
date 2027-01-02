@@ -70,6 +70,12 @@
    "pezzi": 7806,
    "non_arrivati": 0,
    "case": 556760
+  },
+  "CALABRIA": {
+   "letta": "2027-01-02",
+   "pezzi": 17470,
+   "non_arrivati": 0,
+   "case": 1070079
   }
  },
  "controllato": "2027-01"
