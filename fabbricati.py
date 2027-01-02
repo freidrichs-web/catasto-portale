@@ -23,7 +23,8 @@ BORDO = 45  # metri in più intorno a ogni pezzo, così un edificio a cavallo di
 INSIEME = 3  # richieste insieme: con di più il servizio chiude le connessioni
 UTILE = PX - SCRITTA
 INGRANDISCE = 4
-MINIMO = 2  # m²: le pertinenze più piccole (cantine, ripostigli, locali tecnici) si possono vendere insieme alla casa
+MINIMO = .1  # m²: si tiene tutto quello che il catasto disegna, anche tettoie, ripostigli e vani contatori; sotto restano solo i pochi punti sporchi dell'immagine
+CORTILE = .5  # m²: il più piccolo cortile o cavedio; una riga nera sola dentro una casa non è un cortile
 LETTURA = 2  # come si legge: 1 = una sola immagine per pezzo, mezzo metro per punto; 2 = lettura fine. Le regioni lette in un modo vecchio si rileggono
 # in che ordine si leggono
 REGIONI = "SARDEGNA VALLE-AOSTA LOMBARDIA LAZIO PIEMONTE CAMPANIA VENETO EMILIA-ROMAGNA TOSCANA SICILIA PUGLIA LIGURIA CALABRIA ABRUZZO MARCHE FRIULI-VENEZIA-GIULIA UMBRIA BASILICATA MOLISE TRENTINO-ALTO-ADIGE".split()
@@ -108,7 +109,7 @@ def sagome(im, l):
         if not c: continue
         fuori = [j for j in range(len(c)) if ger[0][j][3] < 0]; m = max(fuori, key=lambda j: cv2.contourArea(c[j])); u = (k * U) ** 2
         anelli = []
-        for j in [m] + [j for j in range(len(c)) if ger[0][j][3] == m and cv2.contourArea(c[j]) / u > MINIMO]:
+        for j in [m] + [j for j in range(len(c)) if ger[0][j][3] == m and cv2.contourArea(c[j]) / u > CORTILE and cv2.contourArea(c[j]) / cv2.arcLength(c[j], True) / k / U > .1]:
             p = cv2.approxPolyDP(c[j], .85 * U, True)[:, 0, :]
             if len(p) < 3:
                 if j == m: break
@@ -242,7 +243,7 @@ def controlla(regione, punti=60):
         n, L, st, _ = cv2.connectedComponentsWithStats(vero, connectivity=4); presi = np.bincount(L.ravel(), m.ravel(), n)
         for k in range(1, n):
             a, b, e, g, area = st[k]
-            if area < (MINIMO + .5) * 100 or a == 0 or b == 0 or a + e >= P or b + g >= P - SCRITTA: continue
+            if area < 50 or a == 0 or b == 0 or a + e >= P or b + g >= P - SCRITTA: continue
             visti += 1; mancano += presi[k] < area * .5
     q = {"punti": len(voti), "combacia": round(float(np.mean(voti)), 4) if voti else None, "fabbricati_guardati": visti, "mancano": int(mancano), "peggiori": sorted(peggio)[:3]}
     print("controllo a campione:", q); d = leggi_stato(); d["regioni"][regione]["controllo"] = q; scrivi_stato(d)
