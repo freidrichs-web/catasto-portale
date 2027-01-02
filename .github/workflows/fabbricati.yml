@@ -1,6 +1,7 @@
 name: Leggi i fabbricati
 
 # Le case del catasto: l'Agenzia delle Entrate le dà solo come immagini (servizio WMS, CC-BY 4.0), qui se ne ricavano le sagome (fabbricati.py).
+# Trentino-Alto Adige: le sagome si scaricano già pronte dalle due province, in un turno solo.
 # Parte quattro volte al giorno e legge un pezzo d'Italia: una regione alla volta e un turno alla volta, mai due insieme, perché il servizio accetta poche richieste contemporanee.
 # Riparte sempre da dove era arrivato. Finite tutte le regioni non fa niente finché non sono passati sei mesi, poi le rilegge una a una (dati/fabbricati/stato.json).
 on:
@@ -37,7 +38,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: main
-      - run: python3 -m pip install --break-system-packages numpy opencv-python-headless
+      - run: python3 -m pip install --break-system-packages numpy opencv-python-headless shapely pyproj pyogrio
       - name: A quale regione tocca
         id: r
         run: |
@@ -67,7 +68,9 @@ jobs:
           FINITA: ${{ steps.l.outputs.finita }}
         run: |
           TAG="fabbricati-$REGIONE"
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --latest=false --title "Fabbricati $REGIONE" --notes "Sagome dei fabbricati lette dalla cartografia catastale (Agenzia delle Entrate, servizio WMS, CC-BY 4.0; elaborazione: contorni ricavati dalle immagini). Posizioni come nel catasto, non allineate alla mappa. Formato: vedi fabbricati.py. Il file in-corso c'è solo mentre la regione si sta leggendo."
+          FONTE="lette dalla cartografia catastale (Agenzia delle Entrate, servizio WMS, CC-BY 4.0; elaborazione: contorni ricavati dalle immagini)"
+          [ "$REGIONE" = TRENTINO-ALTO-ADIGE ] && FONTE="dal catasto geometrico delle Province autonome di Trento e Bolzano (scarico semestrale OPENkat, CC-BY 4.0)"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --latest=false --title "Fabbricati $REGIONE" --notes "Sagome dei fabbricati $FONTE. Posizioni come nel catasto, non allineate alla mappa. Formato: vedi fabbricati.py. Il file in-corso c'è solo mentre la regione si sta leggendo."
           gzip -6 "lavoro/fabbricati_$REGIONE.jsonl"
           if [ "$FINITA" = "si" ]; then
             gh release upload "$TAG" "lavoro/fabbricati_$REGIONE.jsonl.gz" --clobber

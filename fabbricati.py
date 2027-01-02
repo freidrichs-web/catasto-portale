@@ -1,5 +1,6 @@
 """I fabbricati del catasto: le case, che nello scarico massivo non ci sono (lì ci sono solo fogli e particelle).
 L'Agenzia delle Entrate li mostra solo come immagini, nel suo servizio di mappe (WMS, livello "fabbricati", CC-BY 4.0): qui si leggono una volta e se ne ricavano le sagome.
+In Trentino-Alto Adige il catasto è delle due province, che le sagome le danno già pronte nello scarico semestrale (OPENkat, CC-BY 4.0): lì non si legge nessuna immagine.
 
 python3 fabbricati.py leggi SARDEGNA [minuti]   legge la regione un pezzo alla volta; si può fermare e rilanciare, riparte da dove era
 python3 fabbricati.py stato SARDEGNA            a che punto è
@@ -19,8 +20,9 @@ WMS = "https://wms.cartografia.agenziaentrate.gov.it/inspire/wms/ows01.php?servi
 Z = 15; N = 2 ** Z; PX = 2048; BORDO = 45  # metri in più intorno a ogni pezzo, così un edificio a cavallo di due non viene tagliato
 INSIEME = 3  # richieste insieme: con di più il servizio chiude le connessioni
 INGRANDISCE = 4
-# in che ordine si leggono. Trento e Bolzano non ci sono: lì il catasto è delle province e questo servizio non le copre
-REGIONI = "VALLE-AOSTA LOMBARDIA LAZIO PIEMONTE CAMPANIA VENETO EMILIA-ROMAGNA TOSCANA SICILIA PUGLIA LIGURIA CALABRIA ABRUZZO MARCHE FRIULI-VENEZIA-GIULIA UMBRIA BASILICATA MOLISE SARDEGNA".split()
+# in che ordine si leggono
+REGIONI = "VALLE-AOSTA LOMBARDIA LAZIO PIEMONTE CAMPANIA VENETO EMILIA-ROMAGNA TOSCANA SICILIA PUGLIA LIGURIA CALABRIA ABRUZZO MARCHE FRIULI-VENEZIA-GIULIA UMBRIA BASILICATA MOLISE SARDEGNA TRENTINO-ALTO-ADIGE".split()
+PROVINCE = {"TRENTINO-ALTO-ADIGE": ("TN", "BZ")}  # dove le sagome si scaricano dalle province
 OGNI = 182  # giorni: il catasto si rilegge ogni sei mesi
 STATO = "dati/fabbricati/stato.json"
 
@@ -183,6 +185,47 @@ def turno(regione, minuti):
     scrivi_stato(d)
     if os.environ.get("GITHUB_OUTPUT"): open(os.environ["GITHUB_OUTPUT"], "a").write(f"finita={'si' if finita else 'no'}\n")
 
+def dalle_province(regione):
+    """le sagome dallo scarico semestrale delle province: i pezzi di particella segnati come fabbricato (S) o tettoia e rudere (T)"""
+    import io, zipfile, pyogrio, shapely, catasto
+    from pyproj import Transformer
+    torna = Transformer.from_crs(25832, 4326, always_xy=True); per = {}; fatte = set(); conta = {}
+    def archivi(b):
+        """gli archivi in fondo: uno per comune catastale"""
+        z = zipfile.ZipFile(b); dentro = [n for n in z.namelist() if n.lower().endswith(".zip")]
+        if any(n.lower().endswith(".shp") for n in z.namelist()): yield z
+        for n in dentro: yield from archivi(io.BytesIO(z.read(n)))
+    for sigla in PROVINCE[regione]:
+        visti = set()
+        for k, u in enumerate(catasto.zip_tavolari(sigla)):
+            f = f"lavoro/{sigla}_{k}.zip"; catasto.curl("-f", "--max-time", "3600", u, out=f)
+            if not os.path.exists(f) or not zipfile.is_zipfile(f): raise SystemExit(f"non arrivato: {u}")
+            for z in archivi(f):
+                for n in z.namelist():
+                    b = os.path.basename(n).lower()
+                    # lo stesso comune catastale può stare in due archivi
+                    if not b.endswith("_vl_parcel_poly.shp") or b in visti: continue
+                    visti.add(b); base = n[:-4]; d = "lavoro/comune"; os.makedirs(d, exist_ok=True)
+                    for v in os.listdir(d): os.remove(f"{d}/{v}")
+                    for v in z.namelist():
+                        if v[:-4] == base: open(f"{d}/c{v[-4:].lower()}", "wb").write(z.read(v))
+                    m, _, g, c = pyogrio.raw.read(f"{d}/c.shp", encoding="latin1"); t = c[list(m["fields"]).index("PT_FABB")]
+                    for p in shapely.get_parts(shapely.make_valid(shapely.from_wkb(g[np.isin(t, ["S", "T"])]))):
+                        if p.geom_type != "Polygon" or p.area < 5: continue
+                        q = (round(p.centroid.x, 1), round(p.centroid.y, 1), round(p.area))
+                        if q in fatte: continue
+                        fatte.add(q); conta[sigla] = conta.get(sigla, 0) + 1
+                        r = [np.column_stack(torna.transform(*np.array(a.coords)[:-1, :2].T)) for a in (p.exterior, *p.interiors)]
+                        cx, cy = (r[0].min(0) + r[0].max(0)) / 2; x, y = int(X(cx)), int(Y(cy))
+                        per.setdefault((x, y), []).append([[int(w) for w in np.round((a - (lon(x), lat(y))) * 1e6).ravel()] for a in r])
+            os.remove(f)
+        print(sigla, len(visti), "comuni catastali,", conta.get(sigla, 0), "case", flush=True)
+        if not conta.get(sigla): raise SystemExit(f"nessuna casa da {sigla}: lo scarico è cambiato?")
+    with open(f"lavoro/fabbricati_{regione}.jsonl", "w", newline="\n") as o:
+        for (x, y), l in sorted(per.items()): o.write(json.dumps({"t": f"{x}-{y}", "f": l}, separators=(",", ":")) + "\n")
+    d = leggi_stato(); d.setdefault("regioni", {})[regione] = {"pezzi": len(per), "letta": datetime.date.today().isoformat(), "non_arrivati": 0, "case": sum(conta.values()), "nota": "sagome dallo scarico semestrale delle province di Trento e Bolzano"}; scrivi_stato(d)
+    if os.environ.get("GITHUB_OUTPUT"): open(os.environ["GITHUB_OUTPUT"], "a").write("finita=si\n")
+
 def righe(regione):
     for r in open(f"lavoro/fabbricati_{regione}.jsonl", encoding="utf8"):
         try: json.loads(r)
@@ -192,6 +235,7 @@ def righe(regione):
 if __name__ == "__main__":
     if sys.argv[1] == "leggi":
         if leggi(sys.argv[2], float(sys.argv[3]) if len(sys.argv) > 3 else 1e9): sys.exit(2)  # chi lo ha lanciato riprova
+    elif sys.argv[1] == "turno" and sys.argv[2] in PROVINCE: dalle_province(sys.argv[2])
     elif sys.argv[1] == "turno": turno(sys.argv[2], float(sys.argv[3]))
     elif sys.argv[1] == "prossima": print(prossima())
     elif sys.argv[1] == "consegna": consegna(sys.argv[2])
