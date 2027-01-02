@@ -6,6 +6,7 @@ python3 fabbricati.py leggi SARDEGNA [minuti]   legge la regione un pezzo alla v
 python3 fabbricati.py stato SARDEGNA            a che punto è
 python3 fabbricati.py consegna SARDEGNA         a lettura finita, il risultato compresso in pezzi da circa 20 MB
 python3 fabbricati.py prossima                 quale regione tocca adesso (la usa il lavoro su GitHub), vuoto se sono tutte fresche
+python3 fabbricati.py controlla SARDEGNA         a lettura finita, la confronta con il catasto in 60 punti a caso e segna il risultato in dati/fabbricati/stato.json
 python3 fabbricati.py turno PUGLIA [minuti]     come leggi, e segna in dati/fabbricati/stato.json quando la regione è finita
 Su Windows basta un doppio clic su fabbricati.bat, che scarica quello che serve e fa tutto.
 
@@ -213,6 +214,39 @@ def turno(regione, minuti):
     scrivi_stato(d)
     if os.environ.get("GITHUB_OUTPUT"): open(os.environ["GITHUB_OUTPUT"], "a").write(f"finita={'si' if finita else 'no'}\navanti={'si' if finita or manca < prima else 'no'}\n")
 
+def controlla(regione, punti=60):
+    """la prova a campione: riguarda il catasto in punti a caso, metà in paesi e città e metà in campagna, con riquadri messi in modo diverso da quelli della lettura, e dice quanto le sagome salvate combaciano (1 = nessuna differenza più larga di 20 cm) e quanti fabbricati mancano"""
+    import random
+    caso = random.Random(datetime.date.today().isoformat() + regione); tutti = {}
+    for r in righe(regione):
+        d = json.loads(r)
+        if d["f"] and "e" in d: tutti[tuple(map(int, d["t"].split("-")))] = len(d["f"])
+    l = sorted(tutti, key=tutti.get); densi = l[int(len(l) * .9):]; radi = l[:int(len(l) * .9)]; scelti = caso.sample(densi, min(punti // 2, len(densi))) + caso.sample(radi, min(punti // 2, len(radi)))
+    servono = {(x + i, y + j) for x, y in scelti for i in (-1, 0, 1) for j in (-1, 0, 1)}; S = {}
+    for r in righe(regione):
+        d = json.loads(r); t = tuple(map(int, d["t"].split("-")))
+        if t in servono: S[t] = [[(np.array(a, float).reshape(-1, 2) / 10 ** d.get("e", 6)) + (lon(t[0]), lat(t[1])) for a in f] for f in d["f"]]
+    voti = []; visti = mancano = 0; peggio = []
+    for x, y in scelti:
+        c = caso.choice(S[x, y])[0].mean(0); w = 200 / lato(y) * 360 / N; h = 200 / lato(y) * (lat(y) - lat(y + 1)); sx, giu = c - np.array([w, h]) * caso.uniform(.35, .65); P = 2000
+        try: im = cv2.imdecode(np.frombuffer(scarica(f"{WMS}&bbox={giu:.9f},{sx:.9f},{giu + h:.9f},{sx + w:.9f}&width={P}&height={P}"), np.uint8), cv2.IMREAD_UNCHANGED)
+        except Exception: continue
+        if im is None or im.ndim != 3 or im.shape[2] != 4: continue
+        m = np.zeros((P, P), np.uint8)
+        for i in (-1, 0, 1):
+            for j in (-1, 0, 1):
+                for f in S.get((x + i, y + j), []): cv2.fillPoly(m, [np.round((a - (sx, giu + h)) * (P / w, -P / h) * 16 - 8).astype(np.int32) for a in f], 1, shift=4)
+        vero = (im[:, :, 3] > 100).astype(np.uint8); vero[-SCRITTA:] = m[-SCRITTA:] = 0; o = int((vero | m).sum())
+        if not o: continue
+        v = 1 - float(cv2.morphologyEx(vero ^ m, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)).sum()) / o; voti.append(v); peggio.append((round(v, 3), round(float(c[1]), 5), round(float(c[0]), 5)))
+        n, L, st, _ = cv2.connectedComponentsWithStats(vero, connectivity=4); presi = np.bincount(L.ravel(), m.ravel(), n)
+        for k in range(1, n):
+            a, b, e, g, area = st[k]
+            if area < (MINIMO + .5) * 100 or a == 0 or b == 0 or a + e >= P or b + g >= P - SCRITTA: continue
+            visti += 1; mancano += presi[k] < area * .5
+    q = {"punti": len(voti), "combacia": round(float(np.mean(voti)), 4) if voti else None, "fabbricati_guardati": visti, "mancano": int(mancano), "peggiori": sorted(peggio)[:3]}
+    print("controllo a campione:", q); d = leggi_stato(); d["regioni"][regione]["controllo"] = q; scrivi_stato(d)
+
 def dalle_province(regione):
     """le sagome dallo scarico semestrale delle province: i pezzi di particella segnati come fabbricato (S) o tettoia e rudere (T)"""
     import io, zipfile, pyogrio, shapely, catasto
@@ -265,6 +299,7 @@ if __name__ == "__main__":
         if leggi(sys.argv[2], float(sys.argv[3]) if len(sys.argv) > 3 else 1e9): sys.exit(2)  # chi lo ha lanciato riprova
     elif sys.argv[1] == "turno" and sys.argv[2] in PROVINCE: dalle_province(sys.argv[2])
     elif sys.argv[1] == "turno": turno(sys.argv[2], float(sys.argv[3]))
+    elif sys.argv[1] == "controlla": controlla(sys.argv[2])
     elif sys.argv[1] == "prossima": print(prossima())
     elif sys.argv[1] == "consegna": consegna(sys.argv[2])
     else: stato(sys.argv[2])

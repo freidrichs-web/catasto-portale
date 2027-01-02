@@ -62,6 +62,12 @@ jobs:
         env:
           REGIONE: ${{ steps.r.outputs.regione }}
         run: python3 fabbricati.py turno "$REGIONE" "$MINUTI"
+      - name: Confronta a campione con il catasto
+        if: steps.l.outputs.finita == 'si' && steps.r.outputs.regione != 'TRENTINO-ALTO-ADIGE'
+        continue-on-error: true
+        env:
+          REGIONE: ${{ steps.r.outputs.regione }}
+        run: python3 fabbricati.py controlla "$REGIONE"
       - name: Salva nella release
         if: steps.r.outputs.regione != ''
         env:
