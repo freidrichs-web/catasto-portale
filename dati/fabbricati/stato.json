@@ -112,6 +112,13 @@
    "pezzi": 5738,
    "non_arrivati": 0,
    "case": 235303
+  },
+  "TRENTINO-ALTO-ADIGE": {
+   "pezzi": 10633,
+   "letta": "2027-01-02",
+   "non_arrivati": 0,
+   "case": 551564,
+   "nota": "sagome dallo scarico semestrale delle province di Trento e Bolzano"
   }
  },
  "controllato": "2027-01"
