@@ -76,6 +76,12 @@
    "pezzi": 17470,
    "non_arrivati": 0,
    "case": 1070079
+  },
+  "ABRUZZO": {
+   "letta": "2027-01-02",
+   "pezzi": 13782,
+   "non_arrivati": 0,
+   "case": 671537
   }
  },
  "controllato": "2027-01"
