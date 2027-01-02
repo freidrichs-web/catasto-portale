@@ -106,6 +106,12 @@
    "pezzi": 12190,
    "non_arrivati": 0,
    "case": 367903
+  },
+  "MOLISE": {
+   "letta": "2027-01-02",
+   "pezzi": 5738,
+   "non_arrivati": 0,
+   "case": 235303
   }
  },
  "controllato": "2027-01"
