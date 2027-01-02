@@ -3,6 +3,7 @@ name: Leggi i fabbricati
 # Le case del catasto: l'Agenzia delle Entrate le dà solo come immagini (servizio WMS, CC-BY 4.0), qui se ne ricavano le sagome (fabbricati.py).
 # Trentino-Alto Adige: le sagome si scaricano già pronte dalle due province, in un turno solo.
 # Parte quattro volte al giorno e legge un pezzo d'Italia: una regione alla volta e un turno alla volta, mai due insieme, perché il servizio accetta poche richieste contemporanee.
+# Ogni pezzo si legge due volte: una normale per sapere dove c'è qualcosa, poi fine (0,12 m per punto) solo lì. Le regioni lette prima del 2/1/2027, a mezzo metro per punto, si rileggono tutte, Sardegna per prima.
 # Riparte sempre da dove era arrivato. Finite tutte le regioni non fa niente finché non sono passati sei mesi, poi le rilegge una a una (dati/fabbricati/stato.json).
 on:
   schedule:
@@ -95,8 +96,8 @@ jobs:
           done
           exit 1
       - name: Passa subito alla prossima
-        # finita una regione non si aspetta il turno dopo; quando sono tutte fresche non riparte
-        if: steps.l.outputs.finita == 'si'
+        # non si aspetta l'orario dopo: si riparte subito se questo turno ha letto qualcosa (se il servizio non risponde si aspetta); quando sono tutte fresche non riparte
+        if: steps.l.outputs.avanti == 'si' || steps.l.outputs.finita == 'si'
         run: |
           git checkout -q main 2>/dev/null || true
           if [ -n "$(python3 fabbricati.py prossima)" ]; then gh workflow run fabbricati.yml -R "$GITHUB_REPOSITORY" --ref main; fi

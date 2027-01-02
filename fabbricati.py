@@ -9,19 +9,23 @@ python3 fabbricati.py prossima                 quale regione tocca adesso (la us
 python3 fabbricati.py turno PUGLIA [minuti]     come leggi, e segna in dati/fabbricati/stato.json quando la regione è finita
 Su Windows basta un doppio clic su fabbricati.bat, che scarica quello che serve e fa tutto.
 
-Ogni riga di lavoro/fabbricati_<REGIONE>.jsonl è un pezzo di mappa (tessera zoom 15): {"t": "17232-12264", "f": [[contorno, buco, ...], ...]}, ogni anello è lon,lat,lon,lat... in milionesimi di grado, a partire
-dall'angolo nord-ovest della tessera. Due case attaccate sono due sagome: nel catasto le divide una riga nera. Le posizioni sono quelle del catasto, spostato anche di decine di metri dal vero: chi le usa le riallinea.
+Ogni riga di lavoro/fabbricati_<REGIONE>.jsonl è un pezzo di mappa (tessera zoom 15): {"t": "17232-12264", "e": 7, "f": [[contorno, buco, ...], ...]}, ogni anello è lon,lat,lon,lat... in gradi / 10^e, a partire
+dall'angolo nord-ovest della tessera. Due case attaccate sono due sagome: nel catasto le divide una riga nera. Se "e" manca sono milionesimi (letture vecchie e Trentino-Alto Adige). Le posizioni sono quelle del catasto, spostato anche di decine di metri dal vero: chi le usa le riallinea.
 """
 import datetime, gzip, http.client, json, lzma, math, os, sys, time, urllib.parse, urllib.request
 from multiprocessing import Pool
 import cv2, numpy as np
 
 WMS = "https://wms.cartografia.agenziaentrate.gov.it/inspire/wms/ows01.php?service=WMS&version=1.3.0&request=GetMap&layers=fabbricati&styles=default&crs=EPSG:6706&format=image/png&transparent=true"
-Z = 15; N = 2 ** Z; PX = 2048; BORDO = 45  # metri in più intorno a ogni pezzo, così un edificio a cavallo di due non viene tagliato
+Z = 15; N = 2 ** Z; PX = 2048; FINE = 4; SCRITTA = 36  # punti in fondo a ogni immagine dove il servizio scrive in rosso il suo nome, anche sopra le case: non si usano
+BORDO = 45  # metri in più intorno a ogni pezzo, così un edificio a cavallo di due non viene tagliato
 INSIEME = 3  # richieste insieme: con di più il servizio chiude le connessioni
+UTILE = PX - SCRITTA
 INGRANDISCE = 4
+MINIMO = 2  # m²: le pertinenze più piccole (cantine, ripostigli, locali tecnici) si possono vendere insieme alla casa
+LETTURA = 2  # come si legge: 1 = una sola immagine per pezzo, mezzo metro per punto; 2 = lettura fine. Le regioni lette in un modo vecchio si rileggono
 # in che ordine si leggono
-REGIONI = "VALLE-AOSTA LOMBARDIA LAZIO PIEMONTE CAMPANIA VENETO EMILIA-ROMAGNA TOSCANA SICILIA PUGLIA LIGURIA CALABRIA ABRUZZO MARCHE FRIULI-VENEZIA-GIULIA UMBRIA BASILICATA MOLISE SARDEGNA TRENTINO-ALTO-ADIGE".split()
+REGIONI = "SARDEGNA VALLE-AOSTA LOMBARDIA LAZIO PIEMONTE CAMPANIA VENETO EMILIA-ROMAGNA TOSCANA SICILIA PUGLIA LIGURIA CALABRIA ABRUZZO MARCHE FRIULI-VENEZIA-GIULIA UMBRIA BASILICATA MOLISE TRENTINO-ALTO-ADIGE".split()
 PROVINCE = {"TRENTINO-ALTO-ADIGE": ("TN", "BZ")}  # dove le sagome si scaricano dalle province
 OGNI = 182  # giorni: il catasto si rilegge ogni sei mesi
 STATO = "dati/fabbricati/stato.json"
@@ -48,8 +52,11 @@ def scarica(url):
         return b
     except Exception: linea.close(); linea = None; raise
 
-def immagine(x, y):
-    z = BORDO / lato(y); url = f"{WMS}&bbox={lat(y + 1 + z):.8f},{lon(x - z):.8f},{lat(y - z):.8f},{lon(x + 1 + z):.8f}&width={PX}&height={PX}"
+def riquadro(x, y, q=None):
+    """l'immagine di un pezzo intero, oppure di uno dei suoi FINE x FINE riquadri (riga, colonna): a destra e in basso il riquadro ha SCRITTA punti in più, da buttare"""
+    z = BORDO / lato(y); su, giu, sx, dx = lat(y - z), lat(y + 1 + z), lon(x - z), lon(x + 1 + z)
+    if q: i, j = q; h, w = (su - giu) / FINE, (dx - sx) / FINE; su, sx = su - i * h, sx + j * w; giu, dx = su - h * PX / UTILE, sx + w * PX / UTILE
+    url = f"{WMS}&bbox={giu:.9f},{sx:.9f},{su:.9f},{dx:.9f}&width={PX}&height={PX}"
     for t in range(8):
         a = time.time()
         try:
@@ -61,39 +68,60 @@ def immagine(x, y):
         time.sleep(min(60, 1 + 4 * t))
     return None
 
+def immagine(x, y):
+    """il pezzo a circa 0,12 m per punto: prima una lettura normale, che dice dove c'è qualcosa, poi solo quei riquadri, messi insieme in un'immagine sola così nessun edificio viene tagliato.
+    Torna False se il pezzo è vuoto, None se il servizio non risponde"""
+    im = riquadro(x, y)
+    if im is None: return None
+    # ogni punto disegnato, anche solo il bordo nero: di un fabbricato di 2 m² a mezzo metro per punto l'arancione può non vedersi
+    im[-SCRITTA:, :400] = 0
+    c = cv2.dilate((im[:, :, 3] > 0).astype(np.uint8), np.ones((5, 5), np.uint8)); m = PX // FINE
+    l = [(i, j) for i in range(FINE) for j in range(FINE) if c[i * m:(i + 1) * m, j * m:(j + 1) * m].any()]
+    if not l: return False
+    grande = np.zeros((UTILE * FINE, UTILE * FINE, 4), np.uint8)
+    for i, j in l:
+        q = riquadro(x, y, (i, j))
+        if q is None: return None
+        grande[i * UTILE:(i + 1) * UTILE, j * UTILE:(j + 1) * UTILE] = q[:UTILE, :UTILE]
+    return grande
+
 def sagome(im, l):
     """le sagome in metri dal centro dell'immagine (x verso est, y verso nord); l: quanti metri è larga"""
-    b, g, r, a = [im[:, :, i].astype(np.float32) for i in range(4)]; k = PX / l; U = INGRANDISCE
-    pieno = ((a > 120) & (r > 180) & (g > 80) & (g < 190) & (b < 90)).astype(np.uint8)
+    P = im.shape[0]; k = P / l; b, g, r, a = cv2.split(im)
+    pieno = ((a > 120) & (r > 180) & (g > 80) & (g < 190) & (b < 90)).astype(np.uint8); del g
     if not pieno.any(): return []
-    # quanto è arancione ogni punto: le sfumature del bordo dicono dove passa il muro meglio di un punto intero
-    quanto = np.clip((r * a / 255 - 60) / 160, 0, 1) * (b < 150); n, L, st, _ = cv2.connectedComponentsWithStats(pieno, connectivity=4); esito = []
+    n, L, st, _ = cv2.connectedComponentsWithStats(pieno, connectivity=4); esito = []
     for i in range(1, n):
         x, y, w, h, area = st[i]
-        if area / k / k < 5: continue
-        x0, y0, x1, y1 = max(0, x - 3), max(0, y - 3), min(PX, x + w + 3), min(PX, y + h + 3); qui = L[y0:y1, x0:x1]; io = (qui == i).astype(np.uint8)
-        q = quanto[y0:y1, x0:x1] * cv2.dilate(io, np.ones((3, 3), np.uint8)) * ((qui == i) | (qui == 0))
+        if area / k / k < MINIMO * .6: continue  # senza il bordo nero; la misura vera è sotto
+        # un capannone di centinaia di metri non ha bisogno di essere ingrandito tanto
+        U = INGRANDISCE if max(w, h) < 2000 else 2
+        x0, y0, x1, y1 = max(0, x - 3), max(0, y - 3), min(P, x + w + 3), min(P, y + h + 3); qui = L[y0:y1, x0:x1]; io = (qui == i).astype(np.uint8)
+        # quanto è arancione ogni punto: le sfumature del bordo dicono dove passa il muro meglio di un punto intero
+        R, A = r[y0:y1, x0:x1].astype(np.float32), a[y0:y1, x0:x1].astype(np.float32); q = np.clip((R * A / 255 - 60) / 160, 0, 1) * (b[y0:y1, x0:x1] < 150)
+        q = (q * cv2.dilate(io, np.ones((3, 3), np.uint8)) * ((qui == i) | (qui == 0))).astype(np.float32)
         q = np.pad((cv2.resize(q, None, fx=U, fy=U, interpolation=cv2.INTER_CUBIC) > .45).astype(np.uint8), 4)
         # la riga nera è larga un punto e il muro sta nel mezzo: ci si allarga di mezzo punto
-        q = cv2.dilate(q, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)))
+        if U == 4: q = cv2.dilate(q, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)))
         c, ger = cv2.findContours(q, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
         if not c: continue
         fuori = [j for j in range(len(c)) if ger[0][j][3] < 0]; m = max(fuori, key=lambda j: cv2.contourArea(c[j])); u = (k * U) ** 2
         anelli = []
-        for j in [m] + [j for j in range(len(c)) if ger[0][j][3] == m and cv2.contourArea(c[j]) / u > 6]:
-            p = cv2.approxPolyDP(c[j], 3.4, True)[:, 0, :]
+        for j in [m] + [j for j in range(len(c)) if ger[0][j][3] == m and cv2.contourArea(c[j]) / u > MINIMO]:
+            p = cv2.approxPolyDP(c[j], .85 * U, True)[:, 0, :]
             if len(p) < 3:
                 if j == m: break
                 continue
             anelli.append([(((v[0] - 3.5) / U + x0) / k - l / 2, l / 2 - ((v[1] - 3.5) / U + y0) / k) for v in p])
-        if anelli and cv2.contourArea(c[m]) / u > 7: esito.append(anelli)
+        if anelli and cv2.contourArea(c[m]) / u >= MINIMO: esito.append(anelli)
     return esito
 
 def pezzo(t):
     if os.environ.get("GITHUB_ACTIONS") and TEMPI["n"] and TEMPI["n"] % 50 == 0: print("  una richiesta dura", round(TEMPI["s"] / TEMPI["n"], 2), "s; errori", TEMPI["errori"], flush=True)
     x, y = t; im = immagine(x, y)
     if im is None: return t, None
-    l = lato(y); f = []; gx = 360 / N * 1e6; gy = (lat(y) - lat(y + 1)) * 1e6
+    if im is False: return t, []
+    l = lato(y); f = []; gx = 360 / N * 1e7; gy = (lat(y) - lat(y + 1)) * 1e7
     for anelli in sagome(im, l + 2 * BORDO):
         p = anelli[0]; cx = (min(v[0] for v in p) + max(v[0] for v in p)) / 2; cy = (min(v[1] for v in p) + max(v[1] for v in p)) / 2
         # ogni edificio una volta sola: nel pezzo dove sta il suo centro
@@ -139,7 +167,7 @@ def leggi(regione, minuti):
     with Pool(INSIEME) as p, open(f, "a", newline="\n") as out:
         for t, s in p.imap_unordered(pezzo, l):
             if s is None: male += 1
-            else: out.write(json.dumps({"t": f"{t[0]}-{t[1]}", "f": s}, separators=(",", ":")) + "\n"); n += 1; e += len(s)
+            else: out.write(json.dumps({"t": f"{t[0]}-{t[1]}", "e": 7, "f": s}, separators=(",", ":")) + "\n"); n += 1; e += len(s)
             if (n + male) % 50 == 0:
                 out.flush(); d = len(gia) + n; ore = (time.time() - t0) / max(1, n) * (len(tutti) - d) / 3600
                 print(f"{d / len(tutti) * 100:5.1f}%   {d} pezzi su {len(tutti)}   case trovate ora: {e}   mancano circa {int(ore)} ore e {int(ore % 1 * 60)} minuti" + (f"   non arrivati: {male}" if male else ""), flush=True)
@@ -166,24 +194,24 @@ def scrivi_stato(d):
     with open(STATO, "w") as v: json.dump(d, v, indent=1, ensure_ascii=False); v.write("\n")
 
 def prossima():
-    """prima quella lasciata a metà, poi quelle mai lette, poi quella letta da più tempo se sono passati sei mesi"""
+    """prima quella lasciata a metà, poi quelle mai lette o lette in un modo vecchio, poi quella letta da più tempo se sono passati sei mesi"""
     d = leggi_stato(); r = d.get("regioni", {}); oggi = datetime.date.today()
     if d.get("dal", "") > oggi.isoformat(): return ""
     for n in REGIONI:
         if r.get(n, {}).get("in_corso"): return n
     for n in REGIONI:
-        if not r.get(n, {}).get("letta"): return n
+        if not r.get(n, {}).get("letta") or (n not in PROVINCE and r[n].get("lettura", 1) < LETTURA): return n
     n = min(REGIONI, key=lambda n: r[n]["letta"])
     return n if (oggi - datetime.date.fromisoformat(r[n]["letta"])).days >= OGNI else ""
 
 def turno(regione, minuti):
-    t0 = time.time(); manca = leggi(regione, minuti); tutti = len(pezzi(regione)); d = leggi_stato(); q = d.setdefault("regioni", {}).setdefault(regione, {}); oggi = datetime.date.today().isoformat()
+    t0 = time.time(); prima = stato(regione); manca = leggi(regione, minuti); tutti = len(pezzi(regione)); d = leggi_stato(); q = d.setdefault("regioni", {}).setdefault(regione, {}); oggi = datetime.date.today().isoformat()
     # finita quando non manca niente, o quando li ha provati tutti e resta fuori qualche pezzo che il servizio non dà
     finita = manca == 0 or (time.time() - t0 < minuti * 60 and manca <= tutti * .002)
-    if finita: case = sum(len(json.loads(r)["f"]) for r in righe(regione)); q.pop("in_corso", None); q.pop("pezzi_letti", None); q.update(letta=oggi, pezzi=tutti, non_arrivati=manca, case=case)
+    if finita: case = sum(len(json.loads(r)["f"]) for r in righe(regione)); q.pop("in_corso", None); q.pop("pezzi_letti", None); q.pop("nota", None); q.update(letta=oggi, lettura=LETTURA, pezzi=tutti, non_arrivati=manca, case=case)
     else: q.setdefault("in_corso", oggi); q.update(pezzi=tutti, pezzi_letti=tutti - manca)
     scrivi_stato(d)
-    if os.environ.get("GITHUB_OUTPUT"): open(os.environ["GITHUB_OUTPUT"], "a").write(f"finita={'si' if finita else 'no'}\n")
+    if os.environ.get("GITHUB_OUTPUT"): open(os.environ["GITHUB_OUTPUT"], "a").write(f"finita={'si' if finita else 'no'}\navanti={'si' if finita or manca < prima else 'no'}\n")
 
 def dalle_province(regione):
     """le sagome dallo scarico semestrale delle province: i pezzi di particella segnati come fabbricato (S) o tettoia e rudere (T)"""
@@ -211,7 +239,7 @@ def dalle_province(regione):
                         if v[:-4] == base: open(f"{d}/c{v[-4:].lower()}", "wb").write(z.read(v))
                     m, _, g, c = pyogrio.raw.read(f"{d}/c.shp", encoding="latin1"); t = c[list(m["fields"]).index("PT_FABB")]
                     for p in shapely.get_parts(shapely.make_valid(shapely.from_wkb(g[np.isin(t, ["S", "T"])]))):
-                        if p.geom_type != "Polygon" or p.area < 5: continue
+                        if p.geom_type != "Polygon" or p.area < MINIMO: continue
                         q = (round(p.centroid.x, 1), round(p.centroid.y, 1), round(p.area))
                         if q in fatte: continue
                         fatte.add(q); conta[sigla] = conta.get(sigla, 0) + 1
