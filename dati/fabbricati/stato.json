@@ -94,6 +94,12 @@
    "pezzi": 11685,
    "non_arrivati": 0,
    "case": 647292
+  },
+  "UMBRIA": {
+   "letta": "2027-01-02",
+   "pezzi": 11143,
+   "non_arrivati": 0,
+   "case": 466638
   }
  },
  "controllato": "2027-01"
